@@ -155,8 +155,12 @@ class ApplyService:
         request: ApplyRequest,
         actor: str,
         token_id: str | None = None,
+        *,
+        load_only: bool,
     ) -> None:
-        if not self.authorize(project_id, actor, token_id, request.restore_package_id is not None):
+        if not load_only and not self.authorize(
+            project_id, actor, token_id, request.restore_package_id is not None
+        ):
             raise ApplyError("Apply authorization changed or the live-output grant is missing.")
         stored = self.repository.get_revision(project_id)
         if stored.revision != request.expected_head_revision:
@@ -176,7 +180,32 @@ class ApplyService:
     async def start(
         self, project_id: str, request: ApplyRequest, actor: str, token_id: str | None = None
     ) -> dict[str, object]:
-        self._check(project_id, request, actor, token_id)
+        return await self._start(project_id, request, actor, token_id, load_only=False)
+
+    async def start_mqtt_load(self, project_id: str, revision: int) -> dict[str, object]:
+        """Submit a load from the administrator-enabled Home Assistant bridge."""
+        return await self._start(
+            project_id,
+            ApplyRequest(
+                source_revision=revision,
+                expected_head_revision=revision,
+                confirm_interruption=True,
+            ),
+            "home-assistant",
+            None,
+            load_only=True,
+        )
+
+    async def _start(
+        self,
+        project_id: str,
+        request: ApplyRequest,
+        actor: str,
+        token_id: str | None,
+        *,
+        load_only: bool,
+    ) -> dict[str, object]:
+        self._check(project_id, request, actor, token_id, load_only=load_only)
         with self._connect() as connection:
             pending = connection.execute("SELECT document FROM apply_jobs").fetchall()
         if any(
@@ -202,7 +231,7 @@ class ApplyService:
         }
         self._save(document)
         self._tasks[str(document["id"])] = asyncio.create_task(
-            self._run(str(document["id"]), request),
+            self._run(str(document["id"]), request, load_only=load_only),
             name=f"apply-{document['id']}",
         )
         self._tasks[str(document["id"])].add_done_callback(
@@ -362,7 +391,7 @@ class ApplyService:
     def _load_verified_catalog(self, package: "PublishedPackage") -> SceneCatalog:
         return load_show_package(self._verified_root(package))
 
-    async def _run(self, job_id: str, request: ApplyRequest) -> None:
+    async def _run(self, job_id: str, request: ApplyRequest, *, load_only: bool) -> None:
         async with self._lock:
             document = self.get(job_id)
             project_id = str(document["project_id"])
@@ -371,7 +400,9 @@ class ApplyService:
             previous_current = self._current()
             try:
                 token_id = str(document["token_id"]) if document.get("token_id") else None
-                self._check(project_id, request, str(document["actor"]), token_id)
+                self._check(
+                    project_id, request, str(document["actor"]), token_id, load_only=load_only
+                )
                 if request.restore_package_id is not None:
                     dependencies = await self._dependency_digest(
                         project_id, request.source_revision
@@ -445,7 +476,9 @@ class ApplyService:
                     else ()
                 )
                 _, warnings = await self.publication.stage_runtime(package.id, now(), protected)
-                self._check(project_id, request, str(document["actor"]), token_id)
+                self._check(
+                    project_id, request, str(document["actor"]), token_id, load_only=load_only
+                )
                 if dependencies != await self._dependency_digest(
                     project_id, request.source_revision
                 ):
@@ -453,16 +486,19 @@ class ApplyService:
                         "Installation, assets or device assignments changed during preparation. "
                         "Recheck and retry Apply."
                     )
-                was_running = (
-                    self.runtime.status().get("active_scene") is not None
+                restart = (
+                    not load_only
+                    and self.runtime.status().get("active_scene") is not None
                     and self.runtime.status().get("playback_state") != "paused"
                 )
-                if was_running and start_scene is None:
+                if restart and start_scene is None:
                     raise ApplyError("Choose the scene to restart from the beginning.")
                 self._phase(job_id, "handover", interrupted=True)
 
                 async def activate() -> object:
-                    self._check(project_id, request, str(document["actor"]), token_id)
+                    self._check(
+                        project_id, request, str(document["actor"]), token_id, load_only=load_only
+                    )
                     if self.get(job_id).get("stop_requested"):
                         raise ApplyError("Apply was stopped by the operator.")
                     if dependencies != await self._dependency_digest(
@@ -475,10 +511,10 @@ class ApplyService:
                 await self.runtime.replace_catalog(
                     catalog,
                     identity=identity,
-                    start_scene_id=start_scene if was_running else None,
+                    start_scene_id=start_scene if restart else None,
                     before_load=activate,
                 )
-                if not was_running:
+                if not restart:
                     await self.runtime.set_show_mode(ShowMode.DISABLED)
                 current: dict[str, object] = {"package_id": package.id, "identity": identity}
                 self._set_current(current)
@@ -487,7 +523,7 @@ class ApplyService:
                     job_id,
                     "completed",
                     loaded=True,
-                    running=was_running,
+                    running=restart,
                     warnings=warnings,
                     loaded_catalog=identity,
                     starting_scene_id=start_scene,
@@ -506,7 +542,7 @@ class ApplyService:
                         "project_id": project_id,
                         "revision": package.revision,
                         "generation": str(identity["generation"]),
-                        "restarted": was_running,
+                        "restarted": restart,
                     },
                 )
             except asyncio.CancelledError:

@@ -67,6 +67,12 @@ class HomeAssistantSettings(BaseModel):
     discovery_prefix: str = Field(default="homeassistant", pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
+class LoadShowCommand(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    show: str = Field(min_length=1)
+    request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+
+
 class ControlConnection(Protocol):
     async def publish(self, topic: str, payload: str, *, retain: bool = False) -> None: ...
 
@@ -97,6 +103,8 @@ class HomeAssistantBridge:
         installation_name: Callable[[], str],
         status: Callable[[], dict[str, object]],
         operate: Callable[[OperateActionRequest], Awaitable[None]],
+        load_show: Callable[[str], Awaitable[str]],
+        load_job: Callable[[str], dict[str, object]],
         broker: Callable[[], FrigateMqttConfig],
         audit: AuditCallback,
         connector: ControlConnector | None = None,
@@ -107,6 +115,9 @@ class HomeAssistantBridge:
         self._installation_name = installation_name
         self._status = status
         self._operate = operate
+        self._load_show = load_show
+        self._load_job = load_job
+        self._last_load: dict[str, object] | None = None
         self._broker = broker
         self._audit = audit
         self._connector = connector or _connect_aiomqtt
@@ -183,9 +194,11 @@ class HomeAssistantBridge:
                 "command": f"{base}/command",
                 "scene": f"{base}/scene/set",
                 "mode": f"{base}/mode/set",
+                "show": f"{base}/show/set",
                 "discovery_prefix": self._settings.discovery_prefix,
             },
             "commands": sorted(COMMANDS),
+            "last_load": self._load_result(),
             "modes": list(MODE_ACTIONS),
             "commands_received": self.commands_received,
             "commands_rejected": self.commands_rejected,
@@ -214,6 +227,7 @@ class HomeAssistantBridge:
                     await connection.subscribe(f"{self.base_topic}/command")
                     await connection.subscribe(f"{self.base_topic}/scene/set")
                     await connection.subscribe(f"{self.base_topic}/mode/set")
+                    await connection.subscribe(f"{self.base_topic}/show/set")
                     self._published_scenes = None
                     await self._publish_discovery(connection)
                     await connection.publish(availability, "online", retain=True)
@@ -245,13 +259,32 @@ class HomeAssistantBridge:
                 raise _BrokerChanged
             status = self._status()
             scenes = _scene_options(status)
+            payload = json.dumps(
+                {**_state(status, scenes), "last_load": self._load_result()}, sort_keys=True
+            )
             if tuple(scenes) != self._published_scenes:
                 await self._publish_scene_select(connection, scenes)
-            payload = json.dumps(_state(status, scenes), sort_keys=True)
             if payload != last:
                 await connection.publish(f"{self.base_topic}/state", payload, retain=True)
                 last = payload
             await asyncio.sleep(STATE_POLL_SECONDS)
+
+    def _load_result(self) -> dict[str, object] | None:
+        if self._last_load is None:
+            return None
+        job_id = self._last_load.get("job_id")
+        if not isinstance(job_id, str):
+            return self._last_load
+        job = self._load_job(job_id)
+        loaded = job.get("loaded_catalog")
+        return {
+            **self._last_load,
+            "status": job["state"],
+            "error": job["error"],
+            "project_id": job["project_id"],
+            "revision": job["source_revision"],
+            "generation": loaded.get("generation") if isinstance(loaded, dict) else None,
+        }
 
     async def _handle_messages(self, connection: ControlConnection) -> None:
         async for topic, payload in connection.messages():
@@ -261,14 +294,37 @@ class HomeAssistantBridge:
         self.commands_received += 1
         text = payload[: MAX_COMMAND_PAYLOAD_BYTES + 1].decode("utf-8", "replace").strip()
         received_at = time.time_ns() // 1_000_000
+        is_load = topic == f"{self.base_topic}/show/set"
+        load: dict[str, object] = {"request_id": None}
+        audit_context: dict[str, JsonValue] = {"topic": topic}
         try:
             if len(payload) > MAX_COMMAND_PAYLOAD_BYTES:
                 raise HomeAssistantError("Command payload is too large")
-            request = self._parse(topic, text)
-            await self._operate(request)
-        except (HomeAssistantError, ValidationError, RuntimeError, LookupError) as error:
+            if is_load:
+                text = payload.decode("utf-8").strip()
+                selector = text
+                if text.startswith("{"):
+                    command = LoadShowCommand.model_validate_json(text)
+                    selector = command.show
+                    load["request_id"] = command.request_id
+                    if self._last_load and self._last_load["request_id"] == command.request_id:
+                        return
+                if not selector:
+                    raise HomeAssistantError("Provide a saved show name or project ID")
+                job_id = await self._load_show(selector)
+                self._last_load = {**load, "job_id": job_id}
+                action = "load"
+                audit_context["job_id"] = job_id
+            else:
+                request = self._parse(topic, text)
+                await self._operate(request)
+                action = request.action
+                audit_context["scene_id"] = request.scene_id
+        except (ValidationError, RuntimeError, LookupError, UnicodeDecodeError) as error:
             self.commands_rejected += 1
             message = str(error) if not isinstance(error, ValidationError) else "Invalid command"
+            if is_load:
+                self._last_load = {**load, "status": "rejected", "error": message[:200]}
             self.recent.append(
                 {
                     "received_at_ms": received_at,
@@ -279,7 +335,7 @@ class HomeAssistantBridge:
                 }
             )
             self._audit(
-                "mqtt.operate",
+                "mqtt.load" if is_load else "mqtt.operate",
                 "error",
                 {"topic": topic, "payload": text[:64], "message": message[:200]},
             )
@@ -291,13 +347,13 @@ class HomeAssistantBridge:
                 "topic": topic,
                 "payload": text[:64],
                 "accepted": True,
-                "action": request.action,
+                "action": action,
             }
         )
         self._audit(
-            f"mqtt.operate.{request.action}",
-            "success",
-            {"topic": topic, "scene_id": request.scene_id},
+            "mqtt.load" if is_load else f"mqtt.operate.{action}",
+            "accepted" if is_load else "success",
+            audit_context,
         )
 
     def _parse(self, topic: str, text: str) -> OperateActionRequest:
@@ -348,6 +404,7 @@ class HomeAssistantBridge:
             *(("sensor", key) for key, _, _, _ in SENSORS),
             ("select", "mode"),
             ("select", "scene"),
+            ("text", "show"),
         ]
 
     async def _publish_discovery(self, connection: ControlConnection) -> None:
@@ -389,6 +446,22 @@ class HomeAssistantBridge:
                     "state_topic": f"{base}/state",
                     "value_template": "{{ value_json.mode_label }}",
                     "options": list(MODE_ACTIONS),
+                }
+            ),
+            retain=True,
+        )
+
+        await connection.publish(
+            self._config_topic("text", "show", settings),
+            json.dumps(
+                {
+                    **self._common("show", "Load show"),
+                    "icon": "mdi:folder-open",
+                    "command_topic": f"{base}/show/set",
+                    "state_topic": f"{base}/state",
+                    "value_template": "{{ value_json.loaded_show or '' }}",
+                    "qos": 1,
+                    "retain": False,
                 }
             ),
             retain=True,
@@ -488,7 +561,10 @@ def _state(status: dict[str, object], scenes: dict[str, str]) -> dict[str, objec
         "mode": mode,
         "mode_label": MODE_LABELS.get(str(mode), str(mode)),
         "loaded_show": loaded.get("project_name") or loaded.get("project_id"),
+        "loaded_project_id": loaded.get("project_id"),
         "loaded_revision": loaded.get("revision"),
+        "loaded_generation": loaded.get("generation"),
+        "catalog_state": loaded.get("state"),
         "degraded": bool(status.get("degraded")),
     }
 
@@ -505,7 +581,10 @@ class _AiomqttControl:
 
     async def messages(self) -> AsyncIterator[tuple[str, bytes]]:
         async for message in self._client.messages:
-            yield str(message.topic), bytes(message.payload)
+            topic = str(message.topic)
+            if message.retain and topic.endswith("/show/set"):
+                continue
+            yield topic, bytes(message.payload)
 
 
 @asynccontextmanager

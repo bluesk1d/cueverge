@@ -1284,7 +1284,7 @@ def create_mcp_app(services: GuiServices) -> Starlette:
         """Read Home Assistant MQTT control status, topics and recent commands.
 
         Requires read and the runtime installation binding. Uses the Frigate broker
-        settings. Connection is not proof that Home Assistant discovered the entities.
+        settings. Includes the show load topic and latest load result.
         """
         input_installation_token(McpScope.READ)
         if services.home_assistant is None:
@@ -1299,7 +1299,7 @@ def create_mcp_app(services: GuiServices) -> Starlette:
 
         Requires explicit input_config and a current global administrator. When on,
         anyone allowed by the broker to publish the command topics can start, stop,
-        pause, resume, black out or change the show mode; secure the broker with ACLs.
+        pause, resume, load a saved show, black out or change the show mode. Use broker ACLs.
         Turning it off removes the discovered entities. Sends no show commands itself.
         """
         token = input_installation_token(McpScope.INPUT_CONFIG)
@@ -2337,6 +2337,7 @@ def create_mcp_app(services: GuiServices) -> Starlette:
                     "broker": "shared_with_frigate_input",
                     "default_enabled": False,
                     "commands": ["start", "stop", "pause", "resume", "blackout"],
+                    "show_load": {"topic_suffix": "/show/set", "confirmation": "last_load"},
                     "modes": ["Automatic", "Stopped", "Maintenance", "Blackout"],
                     "ui": "Settings > Integrations",
                 },
