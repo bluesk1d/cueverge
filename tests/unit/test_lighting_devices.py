@@ -145,6 +145,15 @@ def test_gui_and_mcp_manage_lighting_devices(tmp_path: Path, monkeypatch) -> Non
 
     monkeypatch.setattr(services.wled_status, "observe", observe)
 
+    def probe_lifx(host: str, port: int) -> str:
+        assert host == "127.0.0.1"
+        if port == 56701:
+            raise TimeoutError
+        assert port == 56700
+        return "d073d584ea9a"
+
+    monkeypatch.setattr("cueverge.gui.lighting_devices.probe_lifx_target", probe_lifx)
+
     def token(scopes: tuple[McpScope, ...]) -> str:
         now = datetime.now(UTC)
         return services.mcp_store.create_installation_token(
@@ -177,10 +186,28 @@ def test_gui_and_mcp_manage_lighting_devices(tmp_path: Path, monkeypatch) -> Non
         )
         assert project.status_code == 201, project.text
         assert client.post(base, json=lifx).status_code == 403
+        discover = f"{base}/lifx-discover"
+        address = {"host": "127.0.0.1"}
+        assert client.post(discover, json=address).status_code == 403
+        headers = _mutation_headers(client)
+        found_lifx = client.post(discover, json=address, headers=headers)
+        assert found_lifx.json() == {"target": "d073d584ea9a", "diagnostic": None}
+        missing_lifx = client.post(discover, json={**address, "port": 56701}, headers=headers)
+        assert missing_lifx.json() == {
+            "target": None,
+            "diagnostic": "No LIFX reply from 127.0.0.1:56701",
+        }
+        assert client.post(discover, json={"host": "8.8.8.8"}, headers=headers).status_code == 422
+        assert client.get(base).json()["revision"] == 0
         # An empty registry is revision 0; the GUI sends it as If-Match.
         created = client.post(base, json=lifx, headers=_mutation_headers(client, if_match='"0"'))
         assert created.status_code == 201, created.text
         assert created.json()["pixel_count"] == 1
+        check = f"{base}/light.left/lifx-check"
+        assert client.post(check).status_code == 403
+        checked = client.post(check, headers=_mutation_headers(client))
+        assert checked.status_code == 200
+        assert checked.json() == {"target": "d073d584ea9a", "diagnostic": None}
         detect = f"{base}/wled-detect"
         public = client.post(detect, json={"host": "8.8.8.8"}, headers=_mutation_headers(client))
         assert public.status_code == 422

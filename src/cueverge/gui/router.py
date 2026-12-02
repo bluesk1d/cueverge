@@ -127,6 +127,7 @@ from cueverge.gui.contracts import (
     InstallationTimingResponse,
     InteractionEditRequest,
     InteractionPreviewRequest,
+    LifxDiscoverRequest,
     LightingBakeStatusListResponse,
     LightingBakeStatusResponse,
     LightingSurfaceRequest,
@@ -1161,6 +1162,28 @@ def create_gui_router(services: GuiServices) -> APIRouter:
         except LightingDeviceError as error:
             raise HTTPException(error.status, str(error)) from error
         return asdict(status)
+
+    @router.post(
+        "/installations/{installation_id}/lighting-devices/lifx-discover",
+        dependencies=[administrator_mutation],
+    )
+    def discover_lifx_bulb(
+        installation_id: str, body: LifxDiscoverRequest
+    ) -> dict[str, str | None]:
+        try:
+            return lighting_registry(installation_id).discover_lifx(body.host, body.port)
+        except LightingDeviceError as error:
+            raise HTTPException(error.status, detail={"message": str(error)}) from error
+
+    @router.post(
+        "/installations/{installation_id}/lighting-devices/{resource}/lifx-check",
+        dependencies=[administrator_mutation],
+    )
+    def check_lifx_bulb(installation_id: str, resource: str) -> dict[str, str | None]:
+        try:
+            return lighting_registry(installation_id).check_lifx(resource)
+        except LightingDeviceError as error:
+            raise HTTPException(error.status, str(error)) from error
 
     @router.get(
         "/integrations/mcp-tokens",
@@ -6500,7 +6523,8 @@ def create_gui_router(services: GuiServices) -> APIRouter:
                         if status is not None
                         else str(lifx["error"])
                         if lifx is not None and lifx.get("error")
-                        else "LIFX replies are observed only while lighting is sent"
+                        else "Cueverge tracks replies during lighting output. "
+                        "Use Check reachability under Lighting devices to test while idle."
                         if lifx is not None
                         else None
                     ),

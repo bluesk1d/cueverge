@@ -1,6 +1,6 @@
 import { useState } from "react";
 import {
-  createLightingDevice, detectWledController, removeLightingDevice, updateLightingDevice,
+  checkLifxBulb, createLightingDevice, detectWledController, discoverLifxBulb, removeLightingDevice, updateLightingDevice,
   type LightingDevice, type LightingDeviceConfig, type WledDetection,
 } from "../api";
 
@@ -39,9 +39,14 @@ export function LightingDeviceForm({ installationId, kind, revision, device, onS
   const [destination, setDestination] = useState(String(wled?.destination_id ?? 1));
   const [payload, setPayload] = useState(String(wled?.max_payload_bytes ?? 1440));
   const [detection, setDetection] = useState<WledDetection | null>(null);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveryResult, setDiscoveryResult] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const label = kind === "lifx" ? "LIFX bulb" : "WLED controller";
+  const validHost = new RegExp(`^${IPV4_PATTERN}$`).test(host.trim());
+  const udpPort = Number(port);
+  const validPort = Number.isInteger(udpPort) && udpPort >= 1 && udpPort <= 65535;
 
   function config(): LightingDeviceConfig {
     const shared = { resource, host: host.trim(), port: Number(port), brightness_limit: Number(brightness) / 100 };
@@ -59,8 +64,28 @@ export function LightingDeviceForm({ installationId, kind, revision, device, onS
     } catch (e) { setError(message(e)); } finally { setBusy(false); }
   }
 
+  async function discover() {
+    setDiscovering(true);
+    setDiscoveryResult(null);
+    try {
+      const reply = await discoverLifxBulb(installationId, host.trim(), udpPort);
+      if (reply.target) {
+        setTarget(reply.target);
+        setDiscoveryResult(`Discovered target ID ${reply.target}.`);
+      } else {
+        setDiscoveryResult(reply.diagnostic ?? "No LIFX reply");
+      }
+    } catch (error) {
+      setDiscoveryResult(message(error));
+    } finally {
+      setDiscovering(false);
+    }
+  }
+
   return <form aria-label={editing ? `Edit ${device.resource}` : `Add ${label}`} className="lighting-device-form" onSubmit={(event) => {
-    event.preventDefault(); setBusy(true); setError(null);
+    event.preventDefault();
+    if (busy || discovering) return;
+    setBusy(true); setError(null);
     const value = config();
     void (editing ? updateLightingDevice(installationId, value, revision) : createLightingDevice(installationId, value, revision))
       .then(() => onSaved(value.resource, !editing))
@@ -73,13 +98,19 @@ export function LightingDeviceForm({ installationId, kind, revision, device, onS
       {" "}Stop playback, output tests and calibration first. Saving sends no lighting.</p>
     <label>Output resource name<input required disabled={editing} pattern={RESOURCE_PATTERN} value={resource}
       onChange={(e) => setResource(e.target.value)} placeholder={kind === "lifx" ? "light.left" : "roofline"} /></label>
-    <label>IPv4 address<input required pattern={IPV4_PATTERN} value={host} inputMode="decimal"
-      onChange={(e) => { setHost(e.target.value); setDetection(null); }} placeholder={kind === "lifx" ? "192.168.40.71" : "192.168.40.80"} /></label>
-    {kind === "lifx" && <label>LIFX target ID<input required pattern="[0-9a-fA-F]{12}" value={target}
-      onChange={(e) => setTarget(e.target.value)} placeholder="d073d58b1a6d" />
-      <small>The bulb's 12-digit MAC address (LIFX app → bulb settings), without colons.</small></label>}
+    <label>IPv4 address<input required pattern={IPV4_PATTERN} value={host} inputMode="decimal" disabled={discovering}
+      onChange={(e) => { setHost(e.target.value); setDetection(null); setDiscoveryResult(null); }}
+      placeholder={kind === "lifx" ? "192.168.40.71" : "192.168.40.80"} /></label>
+    {kind === "lifx" && <>
+      <button type="button" className="primary-button" disabled={busy || discovering || !validHost || !validPort}
+        onClick={() => void discover()}>{discovering ? "Discovering…" : "Discover"}</button>
+      {discoveryResult && <p role="status">{discoveryResult}</p>}
+      <label>LIFX target ID<input required pattern="[0-9a-fA-F]{12}" value={target} disabled={discovering}
+        onChange={(e) => { setTarget(e.target.value); setDiscoveryResult(null); }} placeholder="d073d58b1a6d" />
+        <small>Enter the 12 hexadecimal digits reported by the bulb over LIFX LAN.</small></label>
+    </>}
     {kind === "wled" && <>
-      <button type="button" className="primary-button" disabled={busy || !new RegExp(`^${IPV4_PATTERN}$`).test(host.trim())} onClick={() => void detect()}>
+      <button type="button" className="primary-button" disabled={busy || !validHost} onClick={() => void detect()}>
         {busy && !detection ? "Detecting…" : "Detect WLED"}</button>
       {detection && <p role="status">{detection.connected
         ? `WLED ${detection.software_version ?? ""} reports ${detection.reported_pixel_count ?? "?"} LEDs` +
@@ -92,7 +123,8 @@ export function LightingDeviceForm({ installationId, kind, revision, device, onS
     <label>Brightness cap (%)<input required type="number" min={1} max={100} value={brightness}
       onChange={(e) => setBrightness(e.target.value)} /></label>
     <details><summary>Advanced {label} settings</summary>
-      <label>{kind === "lifx" ? "UDP port" : "DDP port"}<input type="number" min={1} max={65535} value={port} onChange={(e) => setPort(e.target.value)} /></label>
+      <label>{kind === "lifx" ? "UDP port" : "DDP port"}<input type="number" min={1} max={65535} value={port}
+        disabled={discovering} onChange={(e) => { setPort(e.target.value); setDiscoveryResult(null); }} /></label>
       {kind === "lifx" ? <>
         <label>White temperature (K)<input type="number" min={1500} max={9000} value={kelvin} onChange={(e) => setKelvin(e.target.value)} /></label>
         <label>Maximum updates per second<input type="number" min={1} max={20} step="any" value={maxHz} onChange={(e) => setMaxHz(e.target.value)} /></label>
@@ -103,11 +135,59 @@ export function LightingDeviceForm({ installationId, kind, revision, device, onS
       </>}
     </details>
     <div className="lighting-device-form__actions">
-      <button className="primary-button" disabled={busy}>{busy ? "Saving…" : editing ? "Save changes" : `Add ${label}`}</button>
+      <button className="primary-button" disabled={busy || discovering}>{busy ? "Saving…" : editing ? "Save changes" : `Add ${label}`}</button>
       {onCancel && <button type="button" className="primary-button" onClick={onCancel}>Cancel</button>}
     </div>
     {error && <p role="alert">{error}</p>}
   </form>;
+}
+
+function LifxDeviceDetails({ installationId, device }: {
+  installationId: string;
+  device: Extract<LightingDevice, { kind: "lifx" }>;
+}) {
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+
+  async function check() {
+    setChecking(true);
+    setResult(null);
+    try {
+      const response = await checkLifxBulb(installationId, device.resource);
+      if (response.target === null) {
+        setResult(response.diagnostic ?? "No LIFX reply");
+      } else if (response.target !== device.target) {
+        setResult(`Bulb replied with target ID ${response.target}. Cueverge is configured for ${device.target}.`);
+      } else {
+        setResult(`Controller received a reply with the expected target ID ${response.target}.`);
+      }
+    } catch (error) {
+      setResult(message(error));
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  return <details>
+    <summary>LIFX settings</summary>
+    <dl className="lighting-device__settings">
+      <dt>IPv4 address</dt><dd>{device.host}</dd>
+      <dt>Target ID</dt><dd>{device.target}</dd>
+      <dt>UDP port</dt><dd>{device.port}</dd>
+      <dt>Brightness cap</dt><dd>{(device.brightness_limit ?? 1).toLocaleString(undefined, {
+        style: "percent", maximumFractionDigits: 6,
+      })}</dd>
+      <dt>White temperature</dt><dd>{device.kelvin} K</dd>
+      <dt>Maximum updates per second</dt><dd>{device.max_hz}</dd>
+      <dt>Transition</dt><dd>{device.duration_ms} ms</dd>
+    </dl>
+    <div className="lighting-device__actions">
+      <button type="button" className="primary-button" disabled={checking} onClick={() => void check()}>
+        {checking ? "Checking…" : "Check reachability"}
+      </button>
+    </div>
+    {result && <p role="status">{result}</p>}
+  </details>;
 }
 
 /** Registered LIFX/WLED devices with edit and remove. */
@@ -132,6 +212,9 @@ export function LightingDeviceList({ installationId, devices, revision, onChange
         {device.managed_by === "deployment_config" && <small>From the controller's output config file
           (CUEVERGE_OUTPUT_CONFIG). Change or remove it there; it can't be edited here.</small>}
       </div>
+      {device.kind === "lifx" && <LifxDeviceDetails
+        key={JSON.stringify([installationId, device.host, device.port, device.target])}
+        installationId={installationId} device={device} />}
       {device.managed_by === "deployment_config" ? null : editing === device.resource ? <LightingDeviceForm installationId={installationId} kind={device.kind}
         revision={revision} device={device} onCancel={() => setEditing(null)}
         onSaved={async () => { setEditing(null); await onChanged(); }} /> : <div className="lighting-device__actions">

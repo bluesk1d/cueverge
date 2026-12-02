@@ -17,7 +17,7 @@ from cueverge.controller.runtime import ControllerRuntime, NetworkLightSink
 from cueverge.gui.repository import GuiRepository
 from cueverge.gui.wled_status import WledStatus, WledStatusObserver
 from cueverge.lighting.ddp import DdpUdpSink
-from cueverge.lighting.lifx import LifxUdpSink
+from cueverge.lighting.lifx import LifxUdpSink, probe_lifx_target
 from cueverge.lighting.sink import FrameSinkRouter
 
 LightingDeviceConfig = Annotated[
@@ -313,12 +313,35 @@ class LightingDeviceRegistry:
             raise LightingDeviceError(str(error), 422) from error
         return await self.wled_status.observe(address)
 
+    def check_lifx(self, resource: str) -> dict[str, str | None]:
+        sink = self.runtime.network_lighting_sinks().get(resource)
+        if not isinstance(sink, LifxUdpSink):
+            raise LightingDeviceError("Configured LIFX bulb not found", 404)
+        return _lifx_reply(sink.host, sink.port)
+
+    def discover_lifx(self, host: str, port: int) -> dict[str, str | None]:
+        try:
+            address = validate_lan_ipv4(host)
+        except ValueError as error:
+            raise LightingDeviceError(str(error), 422) from error
+        return _lifx_reply(address, port)
+
     def _device(self, resource: str) -> dict[str, object]:
         view = self.view()
         devices = view["devices"]
         assert isinstance(devices, list)
         device = next(d for d in devices if d["resource"] == resource)
         return {**device, "revision": view["revision"]}
+
+
+def _lifx_reply(host: str, port: int) -> dict[str, str | None]:
+    try:
+        target = probe_lifx_target(host, port)
+    except TimeoutError:
+        return {"target": None, "diagnostic": f"No LIFX reply from {host}:{port}"}
+    except OSError as error:
+        return {"target": None, "diagnostic": f"LIFX check failed: {error.strerror or error}"}
+    return {"target": target, "diagnostic": None}
 
 
 def _deployment_fields(sink: NetworkLightSink) -> dict[str, object]:

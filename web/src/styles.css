@@ -7838,6 +7838,17 @@ p {
   gap: 2px;
 }
 
+.lighting-device__settings {
+  display: grid;
+  grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+  gap: 4px 12px;
+}
+
+.lighting-device__settings dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .scene-objects .primary-button,
 .show-objects .primary-button { color: white; font-weight: 700; padding-inline: 16px; }
 .scene-objects .object-toolbar { align-items: end; }

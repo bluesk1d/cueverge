@@ -3750,6 +3750,7 @@ export type WledDetection = {
   reported_pixel_count: number | null; signal_percent: number | null; output_on: boolean | null;
   diagnostic: string | null;
 };
+export type LifxCheck = { target: string | null; diagnostic: string | null };
 
 function lightingDevicesUrl(installationId: string, resource?: string) {
   const base = `/api/gui/v1/installations/${encodeURIComponent(installationId)}/lighting-devices`;
@@ -3781,6 +3782,18 @@ export function removeLightingDevice(installationId: string, resource: string, r
 export function detectWledController(installationId: string, host: string) {
   return request<WledDetection>(`${lightingDevicesUrl(installationId)}/wled-detect`, {
     method: "POST", headers: mutationHeaders(), body: JSON.stringify({ host }),
+  });
+}
+
+export function discoverLifxBulb(installationId: string, host: string, port: number) {
+  return request<LifxCheck>(`${lightingDevicesUrl(installationId)}/lifx-discover`, {
+    method: "POST", headers: mutationHeaders(), body: JSON.stringify({ host, port }),
+  }, true);
+}
+
+export function checkLifxBulb(installationId: string, resource: string) {
+  return request<LifxCheck>(`${lightingDevicesUrl(installationId, resource)}/lifx-check`, {
+    method: "POST", headers: mutationHeaders(),
   });
 }
 

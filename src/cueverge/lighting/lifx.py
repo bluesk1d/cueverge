@@ -11,7 +11,14 @@ from cueverge.lighting.sink import RenderedFrame
 
 
 def encode_lifx_packet(
-    target: bytes, source: int, sequence: int, kind: int, payload: bytes
+    target: bytes,
+    source: int,
+    sequence: int,
+    kind: int,
+    payload: bytes,
+    *,
+    tagged: bool = False,
+    ack_required: bool = True,
 ) -> bytes:
     if len(target) != 6:
         raise ValueError("LIFX target must contain six bytes")
@@ -19,11 +26,11 @@ def encode_lifx_packet(
         struct.pack(
             "<HHI8s6sBB8sHH",
             36 + len(payload),
-            0x1400,
+            0x3400 if tagged else 0x1400,
             source,
             target + bytes(2),
             bytes(6),
-            2,
+            2 if ack_required else 0,
             sequence,
             bytes(8),
             kind,
@@ -31,6 +38,37 @@ def encode_lifx_packet(
         )
         + payload
     )
+
+
+def probe_lifx_target(host: str, port: int) -> str:
+    """Return the target ID in a read-only GetService reply from this address."""
+    source = 2 + secrets.randbelow(2**32 - 2)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.connect((host, port))
+        for sequence in range(2):
+            sock.send(
+                encode_lifx_packet(
+                    bytes(6), source, sequence, 2, b"", tagged=True, ack_required=False
+                )
+            )
+            deadline = time.monotonic() + 1
+            while (remaining := deadline - time.monotonic()) > 0:
+                sock.settimeout(remaining)
+                try:
+                    data = sock.recv(2048)
+                except TimeoutError:
+                    break
+                if (
+                    len(data) == 41
+                    and struct.unpack_from("<H", data)[0] == len(data)
+                    and struct.unpack_from("<I", data, 4)[0] == source
+                    and data[23] == sequence
+                    and struct.unpack_from("<H", data, 32)[0] == 3
+                    and data[36] == 1
+                    and any(data[8:14])
+                ):
+                    return data[8:14].hex()
+    raise TimeoutError("No LIFX reply")
 
 
 class LifxUdpSink:

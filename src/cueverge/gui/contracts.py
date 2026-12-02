@@ -1935,6 +1935,11 @@ class WledDetectRequest(GuiModel):
     host: str = Field(min_length=7, max_length=15)
 
 
+class LifxDiscoverRequest(GuiModel):
+    host: str = Field(min_length=7, max_length=15)
+    port: int = Field(default=56700, ge=1, le=65535)
+
+
 class InstallationStatusResponse(GuiModel):
     installation_id: str
     name: str
