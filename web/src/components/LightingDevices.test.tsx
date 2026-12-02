@@ -13,7 +13,7 @@ vi.mock("../api", () => ({
 
 beforeEach(() => vi.resetAllMocks());
 
-it("registers a LIFX bulb with a 25% default cap", async () => {
+it("registers a LIFX bulb with a 25% default cap and optional restoration", async () => {
   vi.mocked(createLightingDevice).mockResolvedValue({} as never);
   const saved = vi.fn();
   render(<LightingDeviceForm installationId="home" kind="lifx" revision={2} onSaved={saved} />);
@@ -21,10 +21,12 @@ it("registers a LIFX bulb with a 25% default cap", async () => {
   fireEvent.change(screen.getByLabelText("Output resource name"), {target: {value: "light.left"}});
   fireEvent.change(screen.getByLabelText("IPv4 address"), {target: {value: "192.168.40.71"}});
   fireEvent.change(screen.getByLabelText(/LIFX target ID/), {target: {value: "D073D58B1A6D"}});
+  fireEvent.click(screen.getByRole("checkbox", {name: "Restore previous state"}));
   fireEvent.click(screen.getByRole("button", {name: "Add LIFX bulb"}));
   await waitFor(() => expect(saved).toHaveBeenCalledWith("light.left", true));
   expect(createLightingDevice).toHaveBeenCalledWith("home", expect.objectContaining({
-    kind: "lifx", resource: "light.left", host: "192.168.40.71", target: "d073d58b1a6d", brightness_limit: .25,
+    kind: "lifx", resource: "light.left", host: "192.168.40.71", target: "d073d58b1a6d",
+    brightness_limit: .25, restore_previous_state: true,
   }), 2);
 });
 

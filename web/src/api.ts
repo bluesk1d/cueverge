@@ -3735,6 +3735,7 @@ export async function reportBrowserError(
 export type LifxDeviceConfig = {
   kind: "lifx"; resource: string; host: string; target: string;
   port?: number; kelvin?: number; brightness_limit?: number; max_hz?: number; duration_ms?: number;
+  restore_previous_state?: boolean;
 };
 export type WledDeviceConfig = {
   kind: "wled"; resource: string; host: string; expected_pixel_count: number;

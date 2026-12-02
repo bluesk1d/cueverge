@@ -58,16 +58,22 @@ at runtime startup. Do not register the same bulb through both mechanisms.
 
 LIFX entries use `kind: lifx`, `host`, and the twelve-digit LAN `target` ID.
 Optional fields are `port` (56700), `kelvin` (3500), `brightness_limit` (1),
-`max_hz` (18, maximum 20), `duration_ms` (0) and `expected_pixel_count` (always 1).
+`max_hz` (18, maximum 20), `duration_ms` (0), `restore_previous_state` (false)
+and `expected_pixel_count` (always 1).
 The temperature range supported here is 1500–9000 K. For smooth fades, try a
 transition near one frame interval; measure the resulting visible delay.
 
 Each lamp has an independent worker with a single pending color. New frames
 replace pending frames, and all outbound messages, including initial power-on,
 are paced. The first submitted frame powers the lamp on. Black is brightness
-zero; ordinary scene stop/blackout frames use the same output path. Closing the
-sink drains its latest pending color and closes the socket. Closing alone does
-not power off or restore an earlier lamp state.
+zero. For bulbs that also serve as house lights, enable **Restore previous
+state** in the LIFX device form or set `restore_previous_state` in deployment
+config. Cueverge reads power and color before its first write, keeps the
+snapshot across scene changes and pauses, and restores it on Stop, natural
+show end, or orderly controller shutdown. If capture fails, Cueverge leaves the
+bulb alone for that session and reports the failure in transport status.
+Blackout keeps control of the bulb until a later Stop. A sudden loss of power
+or a controller crash can prevent restoration.
 
 Streaming requests LAN acknowledgments without waiting for them or retrying old
 colors. Runtime status exposes per-resource transmission/coalescing counts, reply

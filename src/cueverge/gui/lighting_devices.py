@@ -356,6 +356,7 @@ def _deployment_fields(sink: NetworkLightSink) -> dict[str, object]:
             "brightness_limit": sink.brightness_limit,
             "max_hz": sink.max_hz,
             "duration_ms": sink.duration_ms,
+            "restore_previous_state": sink.restore_previous_state,
             "expected_pixel_count": 1,
         }
     return {

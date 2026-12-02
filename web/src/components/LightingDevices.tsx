@@ -36,6 +36,7 @@ export function LightingDeviceForm({ installationId, kind, revision, device, onS
   const [kelvin, setKelvin] = useState(String(lifx?.kelvin ?? 3500));
   const [maxHz, setMaxHz] = useState(String(lifx?.max_hz ?? 18));
   const [transition, setTransition] = useState(String(lifx?.duration_ms ?? 0));
+  const [restorePreviousState, setRestorePreviousState] = useState(lifx?.restore_previous_state ?? false);
   const [destination, setDestination] = useState(String(wled?.destination_id ?? 1));
   const [payload, setPayload] = useState(String(wled?.max_payload_bytes ?? 1440));
   const [detection, setDetection] = useState<WledDetection | null>(null);
@@ -51,7 +52,10 @@ export function LightingDeviceForm({ installationId, kind, revision, device, onS
   function config(): LightingDeviceConfig {
     const shared = { resource, host: host.trim(), port: Number(port), brightness_limit: Number(brightness) / 100 };
     return kind === "lifx"
-      ? { kind, ...shared, target: target.trim().toLowerCase(), kelvin: Number(kelvin), max_hz: Number(maxHz), duration_ms: Number(transition) }
+      ? {
+        kind, ...shared, target: target.trim().toLowerCase(), kelvin: Number(kelvin),
+        max_hz: Number(maxHz), duration_ms: Number(transition), restore_previous_state: restorePreviousState,
+      }
       : { kind, ...shared, expected_pixel_count: Number(pixels), destination_id: Number(destination), max_payload_bytes: Number(payload) };
   }
 
@@ -108,6 +112,14 @@ export function LightingDeviceForm({ installationId, kind, revision, device, onS
       <label>LIFX target ID<input required pattern="[0-9a-fA-F]{12}" value={target} disabled={discovering}
         onChange={(e) => { setTarget(e.target.value); setDiscoveryResult(null); }} placeholder="d073d58b1a6d" />
         <small>Enter the 12 hexadecimal digits reported by the bulb over LIFX LAN.</small></label>
+      <div>
+        <label className="lighting-device-form__checkbox">
+          <input type="checkbox" checked={restorePreviousState}
+            onChange={(e) => setRestorePreviousState(e.target.checked)} />
+          Restore previous state
+        </label>
+        <small>Use for house lights. Cueverge saves the bulb’s color, brightness and power before controlling it and restores them when playback stops.</small>
+      </div>
     </>}
     {kind === "wled" && <>
       <button type="button" className="primary-button" disabled={busy || !validHost} onClick={() => void detect()}>
@@ -180,6 +192,7 @@ function LifxDeviceDetails({ installationId, device }: {
       <dt>White temperature</dt><dd>{device.kelvin} K</dd>
       <dt>Maximum updates per second</dt><dd>{device.max_hz}</dd>
       <dt>Transition</dt><dd>{device.duration_ms} ms</dd>
+      <dt>Restore previous state</dt><dd>{device.restore_previous_state ? "On" : "Off"}</dd>
     </dl>
     <div className="lighting-device__actions">
       <button type="button" className="primary-button" disabled={checking} onClick={() => void check()}>

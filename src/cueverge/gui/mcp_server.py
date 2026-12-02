@@ -676,8 +676,8 @@ def create_mcp_app(services: GuiServices) -> Starlette:
         Requires explicit device_config, a current global administrator and this
         runtime's installation. device is {"kind": "lifx", "resource", "host" (IPv4),
         "target" (12 hex digit LAN ID), optional brightness_limit (0-1], kelvin,
-        max_hz, duration_ms, port} or {"kind": "wled", "resource", "host" (private
-        IPv4), "expected_pixel_count" (LED count; see detect_wled_controller),
+        max_hz, duration_ms, port, restore_previous_state} or {"kind": "wled", "resource",
+        "host" (private IPv4), "expected_pixel_count" (LED count; see detect_wled_controller),
         optional brightness_limit, port (4048), destination_id, max_payload_bytes}.
         Resource names, addresses and LIFX targets must be unique. Requires nothing
         playing and no output test/calibration; sends no lighting. New shows inherit

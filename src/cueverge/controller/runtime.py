@@ -636,7 +636,7 @@ class ControllerRuntime:
         self.show_mode = mode
         if mode is ShowMode.AUTOMATIC:
             return
-        await self.stop(continue_queue=False)
+        await self.stop(continue_queue=False, restore_house_lights=mode is not ShowMode.BLACKOUT)
         if mode is ShowMode.BLACKOUT:
             self._emit_blackout()
 
@@ -1524,6 +1524,21 @@ class ControllerRuntime:
             for resource, sink in self.network_lighting_sinks().items()
         )
 
+    def _house_lights(self) -> dict[str, LifxUdpSink]:
+        return {
+            resource: sink
+            for resource, sink in self.network_lighting_sinks().items()
+            if isinstance(sink, LifxUdpSink) and sink.restore_previous_state
+        }
+
+    async def _restore_house_lights(self) -> None:
+        await asyncio.gather(
+            *(
+                asyncio.shield(asyncio.wrap_future(sink.release()))
+                for sink in self._house_lights().values()
+            )
+        )
+
     def lighting_transport_status(self) -> dict[str, dict[str, object]]:
         sinks = (
             self.sink.sinks
@@ -1568,6 +1583,8 @@ class ControllerRuntime:
             raise OutputTestError("Output test segment is outside the configured output")
 
         def finished(test: OutputTestStatus) -> None:
+            if (house_light := self._house_lights().get(test.resource)) is not None:
+                house_light.release()
             if test.error is not None:
                 self.lighting_output_error_count += 1
                 self._lighting_output_errors[test.resource] = test.error
@@ -1628,6 +1645,13 @@ class ControllerRuntime:
             )
         runtime = self
 
+        def finished(run: TimingCalibrationRunStatus) -> None:
+            for resource, house_light in self._house_lights().items():
+                if resource in lights:
+                    house_light.release()
+            if on_finish is not None:
+                on_finish(run)
+
         class Agents:
             def connection(
                 self, agent_id: str
@@ -1651,7 +1675,7 @@ class ControllerRuntime:
             delays=delays,
             clock=self.clock,
             on_frame=self._observe_output_frame,
-            on_finish=on_finish,
+            on_finish=finished,
         )
         return self._timing_calibration.start()
 
@@ -1863,7 +1887,7 @@ class ControllerRuntime:
             ),
         )
 
-    async def stop(self, *, continue_queue: bool = True) -> None:
+    async def stop(self, *, continue_queue: bool = True, restore_house_lights: bool = True) -> None:
         self._scene_control_generation += 1
         if self.timing_calibration_active:
             await self.stop_timing_calibration(reason="stop")
@@ -1871,6 +1895,8 @@ class ControllerRuntime:
         if test is not None and test.state == "active":
             await self.stop_output_test()
             if self.active_scene is None:
+                if restore_house_lights:
+                    await self._restore_house_lights()
                 return
         await self._stop_render_loop()
         active = self.active_scene
@@ -1889,6 +1915,8 @@ class ControllerRuntime:
             await self.start_scene(queued.definition.id)
         else:
             self._emit_safe_lighting()
+            if restore_house_lights:
+                await self._restore_house_lights()
 
     def _ambient_elapsed_ms(self, now: float) -> int:
         return round((now - self._lighting_started_at) * 1000)
@@ -1905,7 +1933,10 @@ class ControllerRuntime:
         if not looks_by_resource and self.catalog.lighting_looks is not None:
             looks = self.catalog.lighting_looks
             looks_by_resource = {looks.definition.resource: looks}
+        house_lights = self._house_lights()
         for resource, looks in looks_by_resource.items():
+            if resource in house_lights:
+                continue
             pixels = LightingTimeline(
                 pixel_count=looks.pixel_count,
                 cues=looks.safe_state_cues,
@@ -1936,13 +1967,20 @@ class ControllerRuntime:
             return legacy
         return None
 
-    def _emit_blackout(self) -> None:
+    def _emit_blackout(self, *, include_house_lights: bool = True) -> None:
         outputs = {
             output.definition.resource: output.pixel_count
             for scene in self.catalog.scenes.values()
             for output in scene.lighting_outputs
         }
+        house_lights = self._house_lights()
+        if include_house_lights:
+            outputs.update(
+                (resource, 1) for resource in self._all_lighting_looks() if resource in house_lights
+            )
         for resource, pixel_count in outputs.items():
+            if not include_house_lights and resource in house_lights:
+                continue
             self._send_output_frame(
                 RenderedFrame(
                     scene_instance_id="blackout",
@@ -2164,7 +2202,7 @@ class ControllerRuntime:
                 await asyncio.sleep(0.02)
             if self.command_errors != errors:
                 raise RuntimeError("a playing device rejected stop; catalog unchanged")
-            self._emit_blackout()
+            self._emit_blackout(include_house_lights=False)
             if before_load is not None:
                 await before_load()
             if handover_generation != self._scene_control_generation:

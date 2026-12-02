@@ -7809,6 +7809,17 @@ p {
   border-radius: var(--cv-radius-control);
 }
 
+.lighting-device-form .lighting-device-form__checkbox {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lighting-device-form__checkbox input {
+  min-height: auto;
+  margin: 0;
+}
+
 .lighting-device-form__actions,
 .lighting-device__actions {
   display: flex;

@@ -117,6 +117,7 @@ class LifxResourceConfig(RuntimeConfig):
     brightness_limit: float = Field(default=1.0, gt=0, le=1)
     max_hz: float = Field(default=18, ge=1, le=20)
     duration_ms: int = Field(default=0, ge=0, le=1000)
+    restore_previous_state: bool = False
 
     @field_validator("host")
     @classmethod
