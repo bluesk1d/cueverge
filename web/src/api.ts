@@ -186,10 +186,12 @@ export interface HomeAssistantIntegration {
     command: string;
     scene: string;
     mode: string;
+    show: string;
     discovery_prefix: string;
   };
   commands: string[];
   modes: string[];
+  last_load: { status: string; error?: string | null } | null;
   commands_received: number;
   commands_rejected: number;
   recent_commands: {

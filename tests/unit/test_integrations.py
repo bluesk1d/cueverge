@@ -11,9 +11,11 @@ from fastapi.testclient import TestClient
 
 from cueverge.config import FrigateMqttConfig
 from cueverge.controller.app import create_app
+from cueverge.core.models import ShowProgramDefinition
 from cueverge.gui.contracts import DraftProject, OperateActionRequest, Role
 from cueverge.gui.home_assistant import HomeAssistantBridge, HomeAssistantError
 from cueverge.gui.mcp_authoring import McpScope
+from tests.unit.test_apply import setup as setup_apply
 from tests.unit.test_gui_foundation import (
     ORIGIN,
     PASSWORD,
@@ -291,12 +293,17 @@ def test_home_assistant_bridge_discovers_publishes_state_and_runs_commands(
                 raise RuntimeError("Apply is in progress. Stop and Blackout remain available.")
             operations.append(request)
 
+        async def load_show(_: str) -> str:
+            pytest.fail("Unexpected load")
+
         bridge = HomeAssistantBridge(
             tmp_path / "home-assistant",
             installation_id="home",
             installation_name=lambda: "Home",
             status=lambda: status["value"],
             operate=operate,
+            load_show=load_show,
+            load_job=lambda _: {},
             broker=lambda: broker_config["value"],
             audit=lambda action, result, context: audits.append((action, result, context)),
             connector=broker.connect,
@@ -318,6 +325,7 @@ def test_home_assistant_bridge_discovers_publishes_state_and_runs_commands(
             "cueverge/home/command",
             "cueverge/home/scene/set",
             "cueverge/home/mode/set",
+            "cueverge/home/show/set",
         }
         discovery = {
             topic: json.loads(payload)
@@ -331,6 +339,7 @@ def test_home_assistant_bridge_discovers_publishes_state_and_runs_commands(
             assert button["command_topic"] == "cueverge/home/command"
             assert button["device"]["identifiers"] == ["cueverge_home"]
             assert button["availability_topic"] == "cueverge/home/availability"
+        assert discovery[prefix.format("text", "show")]["command_topic"] == "cueverge/home/show/set"
         for key in ("playback", "active_scene", "loaded_show"):
             assert discovery[prefix.format("sensor", key)]["state_topic"] == "cueverge/home/state"
         assert discovery[prefix.format("select", "mode")]["options"] == [
@@ -351,7 +360,11 @@ def test_home_assistant_bridge_discovers_publishes_state_and_runs_commands(
             "mode": "disabled",
             "mode_label": "Stopped",
             "loaded_show": "Pre-show",
+            "loaded_project_id": "p1",
             "loaded_revision": 4,
+            "loaded_generation": None,
+            "catalog_state": None,
+            "last_load": None,
             "degraded": False,
         }
 
@@ -416,6 +429,8 @@ def test_home_assistant_bridge_discovers_publishes_state_and_runs_commands(
             installation_name=lambda: "Home",
             status=lambda: status["value"],
             operate=operate,
+            load_show=load_show,
+            load_job=lambda _: {},
             broker=lambda: broker_config["value"],
             audit=lambda *_: None,
             connector=broker.connect,
@@ -441,6 +456,7 @@ def test_home_assistant_rest_and_mcp_share_admin_toggle(tmp_path: Path) -> None:
         assert status["enabled"] is False
         assert status["state"] == "disabled"
         assert status["topics"]["command"] == f"cueverge/{installation_id}/command"
+        assert status["topics"]["show"] == f"cueverge/{installation_id}/show/set"
         assert (
             client.put(
                 "/api/gui/v1/integrations/home-assistant", json={"enabled": True}
@@ -464,8 +480,10 @@ def test_home_assistant_rest_and_mcp_share_admin_toggle(tmp_path: Path) -> None:
 
         capabilities = _mcp_tool(client, read, "get_capabilities")["structuredContent"]
         assert capabilities["home_assistant"]["configure_tool"] == "configure_home_assistant"
+        assert capabilities["home_assistant"]["show_load"]["confirmation"] == "last_load"
         mcp_status = _mcp_tool(client, read, "get_home_assistant_integration")
         assert mcp_status["structuredContent"]["enabled"] is True
+        assert mcp_status["structuredContent"]["topics"]["show"] == status["topics"]["show"]
         assert _mcp_tool(client, read, "configure_home_assistant", enabled=False)["isError"] is True
         disabled = _mcp_tool(
             client, admin, "configure_home_assistant", enabled=False, expected_revision=1
@@ -479,3 +497,156 @@ def test_home_assistant_rest_and_mcp_share_admin_toggle(tmp_path: Path) -> None:
         ]
         assert len(audit) == 2
         assert runtime.active_scene is None
+
+
+def _mqtt_load_fixture(tmp_path: Path):
+    runtime, services, original = setup_apply(tmp_path)
+    scene = original.draft.scenes[0]
+    draft = original.draft.model_copy(
+        update={
+            "scenes": (
+                scene.model_copy(update={"id": "opening", "name": "Opening"}),
+                scene.model_copy(update={"id": "encore", "name": "Finale"}),
+            ),
+            "program": ShowProgramDefinition.model_validate(
+                {
+                    "schema_version": 1,
+                    "initial_scene_id": "opening",
+                    "default_pool_id": "main",
+                    "pools": [
+                        {"id": "main", "category": "main", "scenes": [{"scene_id": "opening"}]}
+                    ],
+                }
+            ),
+        }
+    )
+
+    def store(name: str, draft: DraftProject, *, approved: bool = True) -> str:
+        timestamp = datetime.now(UTC).isoformat()
+        project_id = services.repository.create_project(
+            name=name,
+            draft=draft,
+            actor="admin",
+            role=Role.ADMINISTRATOR,
+            occurred_at=timestamp,
+        ).project.id
+        if approved:
+            services.publication.update_release(
+                project_id=project_id,
+                revision=1,
+                name=name,
+                summary="",
+                approval_state="approved",
+                actor="admin",
+                occurred_at=timestamp,
+            )
+        return project_id
+
+    a = store("Pre-show", draft)
+    b = store("Halloween Night", draft)
+    unapproved = store("Unapproved", draft, approved=False)
+    return runtime, services, a, b, unapproved, lambda: store("Halloween Night", draft)
+
+
+async def _exercise_mqtt_load(send, wait_state, a, b, unapproved, duplicate):
+    async def load(show, request_id, result="completed"):
+        await send("show/set", json.dumps({"show": show, "request_id": request_id}))
+        return await wait_state(
+            lambda s: (
+                (s.get("last_load") or {}).get("request_id") == request_id
+                and s["last_load"]["status"] == result
+            )
+        )
+
+    def assert_loaded(state, project):
+        assert state["loaded_project_id"] == state["last_load"]["project_id"] == project
+        assert state["loaded_revision"] == state["last_load"]["revision"] == 1
+        assert state["loaded_generation"] == state["last_load"]["generation"]
+        assert state["catalog_state"] == "loaded"
+        assert state["active_scene"] is None
+        assert state["playback"] == "idle"
+
+    assert_loaded(await load(a, "first"), a)
+    await send("scene/set", "Finale")
+    await wait_state(lambda s: s["active_scene"] == "encore" and s["playback"] == "playing")
+
+    # Loading a different name while playing stops at handover, without starting it.
+    loaded = await load("  halloween NIGHT  ", "calendar-1")
+    assert_loaded(loaded, b)
+    await send("command", "start")
+    await wait_state(lambda s: s["active_scene"] == "opening" and s["playback"] == "playing")
+    await send("command", "stop")
+    await wait_state(lambda s: s["active_scene"] is None and s["mode"] == "disabled")
+
+    # Reapply the same project via its ID, with a fresh load confirmation.
+    reloaded = await load(b, "calendar-2")
+    assert_loaded(reloaded, b)
+    assert reloaded["loaded_generation"] != loaded["loaded_generation"]
+    await send("scene/set", "encore")
+    await wait_state(lambda s: s["active_scene"] == "encore" and s["playback"] == "playing")
+    await send("command", "stop")
+    await wait_state(lambda s: s["active_scene"] is None and s["mode"] == "disabled")
+
+    duplicate()
+    for selector, request_id, outcome, message in (
+        ("missing", "missing", "rejected", "No saved show"),
+        ("Halloween Night", "ambiguous", "rejected", "ambiguous"),
+        (unapproved, "unapproved", "failed", "Approve this exact saved version"),
+    ):
+        failed = await load(selector, request_id, outcome)
+        assert message in failed["last_load"]["error"]
+        assert failed["loaded_project_id"] == b
+        assert failed["loaded_generation"] == reloaded["loaded_generation"]
+        assert failed["active_scene"] is None
+
+    # The discovered text entity sends a plain show name.
+    await send("show/set", "Pre-show")
+    assert_loaded(
+        await wait_state(
+            lambda s: (
+                s["loaded_project_id"] == a
+                and s["last_load"]["request_id"] is None
+                and s["last_load"]["status"] == "completed"
+            )
+        ),
+        a,
+    )
+
+
+def test_mqtt_load_runs_saved_shows_through_apply_and_existing_operate_commands(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def scenario() -> None:
+        runtime, services, a, b, unapproved, duplicate = _mqtt_load_fixture(tmp_path)
+        bridge = services.home_assistant
+        assert bridge is not None
+        broker = _FakeBroker()
+        monkeypatch.setattr(bridge, "_connector", broker.connect)
+        monkeypatch.setattr(bridge, "_broker", lambda: FrigateMqttConfig(host="mqtt.local"))
+        monkeypatch.setattr("cueverge.gui.home_assistant.STATE_POLL_SECONDS", 0.02)
+        base = bridge.base_topic
+
+        async def send(suffix, payload):
+            await broker.inbox.put((f"{base}/{suffix}", payload.encode()))
+
+        async def wait_state(condition):
+            def state():
+                return json.loads(broker.retained.get(f"{base}/state", "{}"))
+
+            await _until(lambda: condition(state()), timeout=10)
+            return state()
+
+        await bridge.configure(enabled=True, expected_revision=0)
+        bridge.start()
+        try:
+            await _exercise_mqtt_load(send, wait_state, a, b, unapproved, duplicate)
+            assert runtime.active_scene is None
+            assert "mqtt.load" in {
+                event.action for event in services.repository.list_audit_events()
+            }
+        finally:
+            await bridge.stop()
+            await runtime.stop()
+
+    asyncio.run(scenario())

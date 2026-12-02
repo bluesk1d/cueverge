@@ -134,17 +134,17 @@ With base topic `cueverge/<installation-id>`:
 | Topic | Direction | Payload |
 | --- | --- | --- |
 | `…/availability` | published, retained, last will | `online` / `offline` |
-| `…/state` | published, retained, on change | JSON: `playback`, `active_scene`, `active_scene_name`, `mode`, `mode_label`, `loaded_show`, `loaded_revision`, `degraded` |
+| `…/state` | published, retained, on change | JSON: `playback`, `active_scene`, `active_scene_name`, `mode`, `mode_label`, `loaded_show`, `loaded_project_id`, `loaded_revision`, `loaded_generation`, `catalog_state`, `last_load`, `degraded` |
 | `…/command` | subscribed | `start`, `stop`, `pause`, `resume`, `blackout` |
 | `…/scene/set` | subscribed | a scene name (or ID) from the loaded show; starts it |
 | `…/mode/set` | subscribed | `Automatic`, `Stopped`, `Maintenance`, `Blackout` |
 
 Discovery configs are retained under `homeassistant/<component>/cueverge_<id>/…`:
-five buttons, a **Start scene** select whose options follow the loaded show,
+five buttons, a **Load show** text control, a **Start scene** select whose options follow the loaded show,
 a **Show mode** select, and **Playback**, **Active scene** and **Loaded show**
 sensors. Turning the bridge off clears those configs, so the device disappears.
 
-Commands run through the same operate path as **Operate**: Apply interlocks,
+Playback and mode commands run through the same path as **Operate**: Apply interlocks,
 recovery requirements and Stop/Blackout priority still apply. Each command is
 audited as `mqtt.operate.<action>` (actor `home-assistant`) or `mqtt.operate`
 with `result=error`. Payloads over 256 bytes, unknown commands and scenes that
@@ -153,6 +153,58 @@ commands**. MQTT has no per-message authentication: anyone the broker allows to
 publish to `…/command`, `…/scene/set` or `…/mode/set` can control the show.
 Give Cueverge its own broker user and restrict those topics with broker ACLs.
 Changing the broker settings reconnects the bridge automatically.
+
+#### Load a saved show before starting it
+
+The **Load show** entity sends plain UTF-8 text. Cueverge trims surrounding
+whitespace, tries an exact project ID first, then matches the full show name
+without regard to case. A name must identify exactly one unarchived show bound
+to this installation. Use an ID when names are ambiguous. For a name beginning
+with `{`, use the JSON form. The payload limit is 256 UTF-8 bytes.
+
+Load uses the normal **Apply** validation, staging, and safe handover for the
+current saved revision. Approve that exact revision in Cueverge before loading
+it over MQTT. If a show is playing, it can keep playing during preparation.
+Handover stops it and leaves the loaded show idle. Loading the same show
+reapplies its saved revision, stops any playback at handover, and produces a
+new generation. An unknown or ambiguous selector is rejected before handover.
+Apply failures use the normal retained-catalog recovery behavior. MQTT load
+submissions are audited as `mqtt.load`, and Apply records the final outcome
+as `runtime.apply`. **Stop** and **Blackout** retain their priority during Apply.
+
+For calendar automation, subscribe to `cueverge/<installation-id>/state` before
+publishing this non-retained payload to `cueverge/<installation-id>/show/set`:
+
+```json
+{"show":"Halloween Night","request_id":"calendar-20261031-1900-a81f"}
+```
+
+Use a fresh request ID per attempt, with 1 to 64 letters, digits, underscores
+or hyphens. Wait for `last_load.request_id` to equal that ID and
+`last_load.status` to be `completed`. Check that `catalog_state` is `loaded`,
+`playback` is `idle`, `active_scene` is null, and `loaded_project_id`,
+`loaded_revision` and `loaded_generation` match `last_load.project_id`,
+`last_load.revision` and `last_load.generation`. If using a project ID, also
+compare it with `loaded_project_id`. The matching generation confirms that
+the controller still has the result of this Apply, including after reloading
+the same show. Abort on `rejected`, `failed`, `cancelled`, or timeout. The
+retained state may show the previous show during preparation or after failure.
+
+After confirmation, send non-retained payloads using the existing commands:
+
+| Action | Exact topic | Payload |
+| --- | --- | --- |
+| Start at the show's configured initial scene | `cueverge/<installation-id>/command` | `start` |
+| Start a specified scene | `cueverge/<installation-id>/scene/set` | Exact scene ID or displayed scene name |
+| Stop | `cueverge/<installation-id>/command` | `stop` |
+
+Serialize load-and-start sequences and coordinate other operators or automations
+that can change the loaded show. The state reports the latest load submission
+and start targets whichever catalog is current when received. Load confirmation
+and start are separate operations. A default start requires a configured show
+program. The JSON request handshake is an MQTT operator contract. Cueverge's
+existing Apply and Operate workflows remain the UI and MCP paths.
+
 
 Cueverge drives WLED with DDP while a scene renders, which overrides WLED presets.
 Coordinate Home Assistant automations so presets and the show do not run at the

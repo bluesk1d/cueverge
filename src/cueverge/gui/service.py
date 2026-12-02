@@ -39,7 +39,7 @@ from cueverge.gui.device_players import DevicePlayerError, DevicePlayerService
 from cueverge.gui.device_session import DeviceSessionRegistry
 from cueverge.gui.endpoint_discovery import EndpointDiscoveryService
 from cueverge.gui.geometry_suggestions import GeometrySuggestionService
-from cueverge.gui.home_assistant import HomeAssistantBridge
+from cueverge.gui.home_assistant import HomeAssistantBridge, HomeAssistantError
 from cueverge.gui.input_sources import InputSourceService
 from cueverge.gui.installation_calibration import (
     InstallationCalibrationService,
@@ -468,6 +468,36 @@ class GuiServices:
         async def operate(body: OperateActionRequest) -> None:
             await created[0].operate(body)
 
+        async def load_show(selector: str) -> str:
+            projects = repository.list_projects()
+            exact_id = next((item for item in projects if item.id == selector), None)
+            if exact_id is not None:
+                # Apply validates that the selected ID is active and bound to this installation.
+                project = exact_id
+            else:
+                installation_id = repository.get_runtime_installation().id
+                matches = [
+                    revision.project
+                    for item in projects
+                    if item.archived_at is None
+                    and item.name.casefold() == selector.casefold()
+                    and (revision := repository.get_revision(item.id)).draft.editor_metadata.get(
+                        "installation_id"
+                    )
+                    == installation_id
+                ]
+                if not matches:
+                    raise HomeAssistantError(
+                        f"No saved show matches {selector!r} on this installation"
+                    )
+                if len(matches) > 1:
+                    raise HomeAssistantError(
+                        f"Show name {selector!r} is ambiguous. Use a project ID."
+                    )
+                project = matches[0]
+            job = await created[0].apply.start_mqtt_load(project.id, project.head_revision)
+            return str(job["id"])
+
         def audit(action: str, result: str, context: dict[str, JsonValue]) -> None:
             repository.append_audit(
                 actor="home-assistant",
@@ -484,6 +514,8 @@ class GuiServices:
             installation_name=lambda: repository.get_runtime_installation().name,
             status=runtime.status,
             operate=operate,
+            load_show=load_show,
+            load_job=lambda job_id: created[0].apply.get(job_id),
             broker=input_source.broker_config,
             audit=audit,
         )

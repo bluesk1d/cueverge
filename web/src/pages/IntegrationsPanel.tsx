@@ -96,17 +96,23 @@ function HomeAssistantSection({ canManage }: { canManage: boolean }) {
           <summary>Topics and recent commands</summary>
           <dl className="integration-topics">
             <dt>Commands</dt><dd><code>{status.topics.command}</code> ({status.commands.join(", ")})</dd>
+            <dt>Load show</dt><dd><code>{status.topics.show}</code> (show name or project ID)</dd>
             <dt>Start a scene</dt><dd><code>{status.topics.scene}</code> (scene name)</dd>
             <dt>Show mode</dt><dd><code>{status.topics.mode}</code> ({status.modes.join(", ")})</dd>
             <dt>State</dt><dd><code>{status.topics.state}</code></dd>
             <dt>Online</dt><dd><code>{status.topics.availability}</code></dd>
           </dl>
+          {status.last_load && (
+            <p>Latest show load: {status.last_load.status}{status.last_load.error && (
+              <>. {status.last_load.error}</>
+            )}</p>
+          )}
           <p>{status.commands_received} commands received · {status.commands_rejected} rejected</p>
           <ul className="review-list" aria-label="Recent Home Assistant commands">
             {status.recent_commands.slice().reverse().map((item) => (
               <li key={`${item.received_at_ms}-${item.topic}-${item.payload}`}>
                 <strong>{item.payload}</strong>
-                <span>{item.accepted ? `Ran ${item.action}` : `Rejected: ${item.error}`}</span>
+                <span>{item.accepted && item.action === "load" ? "Submitted load" : item.accepted ? `Ran ${item.action}` : `Rejected: ${item.error}`}</span>
                 <small>{new Date(item.received_at_ms).toLocaleString()}</small>
               </li>
             ))}
